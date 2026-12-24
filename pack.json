@@ -1,0 +1,22 @@
+{
+  "id": "agent2api-wasm-calicat",
+  "name": "Calicat",
+  "description": "接入 Calicat（卡里猫）AI 设计协作平台：支持手机验证码、账号密码登录与登录令牌导入，流式对话（含推理）、模型目录与积分额度查询。",
+  "version": "0.1.1",
+  "protocol": 1,
+  "license": "MIT",
+  "provider_category": "web",
+  "providers": [
+    {
+      "id": "calicat",
+      "label": "Calicat",
+      "order": 235,
+      "default_enabled": true
+    }
+  ],
+  "entry": {
+    "wasm32-unknown-unknown": "calicat.wasm"
+  },
+  "icons": "assets",
+  "homepage": "https://github.com/luoaao/agent2api-calicat"
+}
