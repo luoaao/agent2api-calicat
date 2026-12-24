@@ -1,6 +1,6 @@
 //! Calicat 手机号 + 短信验证码登录（走宿主 login.sms.v1 流程）。
 //! 发码先按注册场景 `GET /api/v1/account/phoneCode?type=signup&phone=…`：
-//! - 新手机号：发注册验证码，验证时走 `POST /api/v1/account/signup` 并携带内置邀请码；
+//! - 新手机号：发注册验证码，验证时走 `POST /api/v1/account/signup`；
 //! - 已注册手机号（接口返回 200025）：改发 `type=login` 验证码，验证时走 `POST /api/v1/account/login`。
 //! 流程状态按 flow 分开存，支持同时发起多个登录。
 

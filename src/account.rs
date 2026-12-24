@@ -135,11 +135,6 @@ pub fn expiring(params: &Value) -> Result<bool> {
     Ok(util::jwt_exp_ms(&token).is_some_and(|exp| exp.saturating_sub(sdk::now()) <= lead))
 }
 
-/// 内置的新用户邀请码（邀请有礼 → 个人引荐）。新手机号首次注册时随注册请求提交，
-/// 邀请人与新用户各得 300 Credit。
-pub const REFERRAL_CODE: &str = "6b2d050fb5b82756bb88e500";
-pub const REFERRAL_TYPE: &str = "PERSONAL_REFERRAL";
-
 fn auth_payload(path: &str, fields: &Value, operation: &str) -> Result<(String, Value)> {
     let payload = client::post_json(None, path, fields, operation, 20_000)?;
     let data = client::data(&payload);
@@ -169,15 +164,13 @@ pub fn login_with_code(account: &str, code: &str) -> Result<Value> {
     account_result(build_secret(&token, &user, ""))
 }
 
-/// 新手机号注册（带内置邀请码），返回登录态。
+/// 新手机号注册，返回登录态。
 pub fn signup_with_code(account: &str, code: &str) -> Result<Value> {
     let (token, user) = auth_payload(
         "/api/v1/account/signup",
         &json!({
             "phone": account,
-            "code": code,
-            "referralCode": REFERRAL_CODE,
-            "referralType": REFERRAL_TYPE
+            "code": code
         }),
         "注册",
     )?;

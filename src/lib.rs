@@ -42,7 +42,7 @@ fn metadata() -> Value {
             "env_credentials": false
         },
         "login_methods": [
-            { "kind": "sms", "hint": "手机号验证码登录（新手机号自动注册并携带内置邀请码）" },
+            { "kind": "sms", "hint": "手机号验证码登录（新手机号自动注册）" },
             {
                 "kind": "token",
                 "label": "粘贴登录令牌",
