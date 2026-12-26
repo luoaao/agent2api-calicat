@@ -14,6 +14,7 @@
     "login.forms.v1",
     "login.sms.v1",
     "state.v1",
+    "sessions.v1",
     "errors.v1"
   ],
   "origins": [
