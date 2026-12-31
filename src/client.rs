@@ -5,7 +5,7 @@ use agent2api_wasm_sdk::{http, json, Result, Value};
 use super::errors;
 
 pub const BASE: &str = "https://www.calicat.cn";
-pub const VERSION: &str = "2.4.4";
+pub const VERSION: &str = "2.6.1";
 
 pub fn headers(token: Option<&str>, accept: &str) -> Value {
     let mut headers = json!({

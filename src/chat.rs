@@ -186,7 +186,10 @@ fn conversation_error(value: &Value) -> Error {
         403
     } else if matches!(
         code.as_str(),
-        "MODEL_DISABLED" | "MODEL_SELECTION_REQUIRED" | "INVALID_REQUEST"
+        "MODEL_DISABLED"
+            | "MODEL_SELECTION_REQUIRED"
+            | "INVALID_REQUEST"
+            | "AI_FILE_UNAVAILABLE"
     ) {
         400
     } else if lower.contains("积分")
@@ -429,65 +432,147 @@ pub fn forward(mut params: Value) -> Result<()> {
         return Err(Error::http(400, "Calicat 单次输入最长约 100 万字符，当前对话过长"));
     }
     let reasoning = models::reasoning_code(&model, &requested_effort(&body));
-    let now_ms = sdk::now();
+    let created = sdk::now() / 1000;
     let selection = json!({
         "textSelection": { "modelCode": model, "reasoningCode": reasoning },
         "visionSelection": { "modelCode": model, "reasoningCode": reasoning }
     });
-    let request = json!({
-        "msgId": format!("m_{}", util::random_hex(16)?),
-        "role": "user",
-        "type": "text",
-        "content": [{ "type": "text", "text": prompt }],
-        "attachments": [],
-        "streamRequestId": format!("sr_{}", util::random_hex(16)?),
-        "sessionId": format!("s_{}", util::random_hex(16)?),
-        "initialModelSelection": selection,
-        "createTime": now_ms
-    });
-    let mut headers = client::headers(Some(&token), "text/event-stream");
-    headers["Content-Type"] = json!("application/json");
-    headers["fileId"] = json!("0");
-    let mut response = http::open_timeout(
-        "POST",
-        &format!("{}/ai/v2/core/conversation", client::BASE),
-        headers,
-        Some(&request),
-        300_000,
-    )?;
-    if !(200..300).contains(&response.status) {
-        let status = response.status;
-        let bytes = response.bytes(1024 * 1024)?;
-        return Err(errors::from_bytes(status, &bytes));
+
+    let mut last_error: Option<Error> = None;
+    for attempt in 0..2 {
+        let file_id = resolve_file_id(&token, &secret, attempt > 0)?;
+        let request = json!({
+            "msgId": format!("m_{}", util::random_hex(16)?),
+            "role": "user",
+            "type": "text",
+            "content": [{ "type": "text", "text": prompt }],
+            "attachments": [],
+            "streamRequestId": format!("sr_{}", util::random_hex(16)?),
+            "sessionId": format!("s_{}", util::random_hex(16)?),
+            "initialModelSelection": selection,
+            "createTime": sdk::now()
+        });
+        let mut headers = client::headers(Some(&token), "text/event-stream");
+        headers["Content-Type"] = json!("application/json");
+        headers["fileId"] = json!(file_id);
+        let mut response = http::open_timeout(
+            "POST",
+            &format!("{}/ai/v2/core/conversation", client::BASE),
+            headers,
+            Some(&request),
+            300_000,
+        )?;
+        if !(200..300).contains(&response.status) {
+            let status = response.status;
+            let bytes = response.bytes(1024 * 1024)?;
+            return Err(errors::from_bytes(status, &bytes));
+        }
+        let content_type = response.headers["content-type"]
+            .as_str()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if content_type.contains("application/json") {
+            let bytes = response.bytes(1024 * 1024)?;
+            let payload: Value = serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| json!({ "message": String::from_utf8_lossy(&bytes).to_string() }));
+            if errors::code_of(&payload).is_some_and(|code| code != 0) {
+                return Err(errors::api_error(&payload, "对话"));
+            }
+            return Err(Error::http(502, "Calicat 未返回流式响应"));
+        }
+        let mut out = Output {
+            id: format!("chatcmpl-{}", util::random_hex(16)?),
+            created,
+            model: model.clone(),
+            started: false,
+            bridge_active: bridge.active(),
+            text: String::new(),
+            reasoning: String::new(),
+        };
+        match consume(&mut response, &mut out, &bridge) {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                if attempt == 0
+                    && !out.started
+                    && error.code.as_deref() == Some("calicat_ai_file_unavailable")
+                {
+                    last_error = Some(error);
+                    continue;
+                }
+                if out.started {
+                    let _ = sdk::stream_event(&errors::event(&error));
+                }
+                return Err(error);
+            }
+        }
     }
-    let content_type = response.headers["content-type"]
+    Err(last_error.unwrap_or_else(|| Error::http(502, "Calicat 会话文件不可用")))
+}
+
+// 上游 2.6.x 起 /ai/v2/core/conversation 强制校验真实 fileId（传 "0" 返回 AI_FILE_UNAVAILABLE）。
+// 官网首页（含登录用户与访客）统一通过 GET /api/v1/account/guestInit 获取专属 fileId；
+// 该接口非幂等（每次会新建文件），因此按账号缓存复用，失效时再强制刷新重试一次。
+fn resolve_file_id(token: &str, secret: &Value, force_refresh: bool) -> Result<String> {
+    let uid_key = secret["userId"]
         .as_str()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if content_type.contains("application/json") {
-        let bytes = response.bytes(1024 * 1024)?;
-        let payload: Value = serde_json::from_slice(&bytes)
-            .unwrap_or_else(|_| json!({ "message": String::from_utf8_lossy(&bytes).to_string() }));
-        if errors::code_of(&payload).is_some_and(|code| code != 0) {
-            return Err(errors::api_error(&payload, "对话"));
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| util::jwt_subject(token))
+        .unwrap_or_else(|| token.chars().rev().take(24).collect());
+    let key = format!("calicat-ai-file:{uid_key}");
+    if !force_refresh {
+        if let Ok(cached) = sdk::session_get(&key) {
+            if let Some(fid) = cached["fileId"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Ok(fid.to_string());
+            }
         }
-        return Err(Error::http(502, "Calicat 未返回流式响应"));
     }
-    let mut out = Output {
-        id: format!("chatcmpl-{}", util::random_hex(16)?),
-        created: now_ms / 1000,
-        model: model.clone(),
-        started: false,
-        bridge_active: bridge.active(),
-        text: String::new(),
-        reasoning: String::new(),
-    };
-    let result = consume(&mut response, &mut out, &bridge);
-    if let Err(error) = result {
-        if out.started {
-            let _ = sdk::stream_event(&errors::event(&error));
-        }
-        return Err(error);
+    let header_uid = secret["userId"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| util::jwt_subject(token))
+        .unwrap_or_else(|| "g_00000000000000000000".to_string());
+    let mut headers = client::headers(Some(token), "application/json");
+    headers["userId"] = json!(header_uid);
+    let response = http::open_timeout(
+        "GET",
+        &format!("{}/api/v1/account/guestInit", client::BASE),
+        headers,
+        None,
+        20_000,
+    )?;
+    let payload = client::read_json(response, "获取 AI 会话文件", 1024 * 1024)?;
+    let file_id = client::data(&payload)["fileId"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| Error::http(502, "Calicat 会话文件接口响应缺少 fileId"))?;
+    let _ = sdk::session_put(
+        &key,
+        json!({ "fileId": file_id }),
+        7 * 24 * 60 * 60 * 1000,
+    );
+    Ok(file_id.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ai_file_unavailable_maps_to_dedicated_code_and_400() {
+        let err = conversation_error(&json!({
+            "code": "AI_FILE_UNAVAILABLE",
+            "message": "请在 Calicat 文件中使用 AI"
+        }));
+        assert_eq!(err.code.as_deref(), Some("calicat_ai_file_unavailable"));
+        assert_eq!(err.status, Some(400));
     }
-    Ok(())
 }
