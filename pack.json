@@ -2,7 +2,7 @@
   "id": "agent2api-wasm-calicat",
   "name": "Calicat",
   "description": "接入 Calicat（卡里猫）AI 设计协作平台：支持手机验证码、账号密码登录与登录令牌导入，流式对话（含推理与工具模拟，自动适配新版文件会话上下文），模型目录与积分额度查询。",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "protocol": 1,
   "license": "AGPL-3.0-only",
   "provider_category": "agent",

@@ -136,8 +136,18 @@ pub fn send(params: &Value) -> Result<Value> {
             );
         }
     }
-    let purpose = match account::send_code(&phone) {
+    let purpose = match account::send_code(&phone, &request.captcha) {
         Ok(purpose) => purpose,
+        Err(error) if error.code.as_deref() == Some("calicat_captcha_required") => {
+            flows.remove(&flow);
+            let _ = save_flows(flows);
+            let ticket = util::random_hex(16)?;
+            return Ok(json!({
+                "status": "captcha",
+                "ticket": { "id": ticket },
+                "challenge": super::login::tcaptcha_challenge(),
+            }));
+        }
         Err(error) => {
             flows.insert(
                 flow.clone(),

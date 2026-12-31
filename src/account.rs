@@ -300,12 +300,34 @@ fn from_credential_text(raw: &str, name_hint: &str) -> Result<Value> {
 /// 用手机号请求短信验证码：先按注册场景发码（新手机号），
 /// 若接口返回 200025「手机号已被注册」再改按登录场景发码。
 /// 返回本次验证码的用途（"signup" 或 "login"），供验证时选择对应接口。
-pub fn send_code(phone: &str) -> Result<&'static str> {
-    let signup_path = format!("/api/v1/account/phoneCode?type=signup&phone={phone}");
+fn url_encode(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 8);
+    for byte in raw.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(*byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(*byte as char);
+        } else {
+            out.push_str(&format!("%{:02X}", byte));
+        }
+    }
+    out
+}
+
+pub fn send_code(phone: &str, captcha: &Value) -> Result<&'static str> {
+    let ticket = captcha.get("ticket").and_then(Value::as_str).unwrap_or("");
+    let randstr = captcha.get("randstr").and_then(Value::as_str).unwrap_or("");
+    if ticket.is_empty() || randstr.is_empty() {
+        return Err(Error::http(400, "请先完成人机验证").with_code("calicat_captcha_required"));
+    }
+    let query_tail = format!(
+        "&ticket={}&randStr={}",
+        url_encode(ticket),
+        url_encode(randstr)
+    );
+    let signup_path = format!("/api/v1/account/phoneCode?type=signup&phone={phone}{query_tail}");
     match client::get_json(None, &signup_path, "发送短信验证码") {
         Ok(_) => Ok("signup"),
         Err(error) if error.code.as_deref() == Some("calicat_phone_registered") => {
-            let login_path = format!("/api/v1/account/phoneCode?type=login&phone={phone}");
+            let login_path = format!("/api/v1/account/phoneCode?type=login&phone={phone}{query_tail}");
             client::get_json(None, &login_path, "发送短信验证码")?;
             Ok("login")
         }
@@ -327,5 +349,11 @@ mod tests {
     fn rejects_bad_token() {
         assert!(token(&json!({"token": "a b"})).is_err());
         assert!(token(&json!({})).is_err());
+    }
+
+    #[test]
+    fn url_encodes_randstr_and_ticket() {
+        assert_eq!(url_encode("@abc def"), "%40abc%20def");
+        assert_eq!(url_encode("abc-DEF_123"), "abc-DEF_123");
     }
 }

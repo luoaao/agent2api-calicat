@@ -62,6 +62,9 @@ pub fn api_error(payload: &Value, operation: &str) -> Error {
         Some(200050) => {
             Error::http(400, "Calicat 账号或密码错误").with_code("calicat_invalid_credentials")
         }
+        Some(400010) => {
+            Error::http(400, format!("{operation}失败：{raw}")).with_code("calicat_captcha_required")
+        }
         _ => Error::http(
             400,
             format!("{operation}失败：{raw}"),
@@ -142,6 +145,11 @@ pub fn http_error(status: u16, body: &Value) -> Error {
     if class["kind"] == "token_expired" {
         error.status = Some(401);
         error.code = Some("calicat_token_expired".to_string());
+    }
+    if class["upstream_code"].as_i64() == Some(400010)
+        || message(body).contains("人机验证")
+    {
+        error.code = Some("calicat_captcha_required".to_string());
     }
     let _ = code;
     error
